@@ -1,0 +1,41 @@
+schema_version = "1.1"
+
+[task]
+name = "chefscale/proportional-math-defects"
+description = "ChefScale is a recipe scaling app whose proportional math and validation don't actually hold up. Scaling an amount and rounding to whole numbers uses Math.floor instead of proper rounding, so a value like 0.99 (from 0.33 scaled by 3) gets chopped down to 0 instead of rounding up to 1, and separately, setting the target servings to 0 is treated as if no target were chosen at all, silently falling back to the recipe's base amount instead of scaling everything down to zero. The ingredient list clips overflow with a fixed height and no scrollbar, so a recipe with more than a handful of ingredients hides the rest with no way to see them. Deleting a recipe never actually removes it because the delete route compares a string ID against a numeric one, and rapidly double-clicking \"Duplicate\" creates two identical copies instead of one. Removing an ingredient marks it deleted but its calories keep counting toward the recipe's total, and toggling between US and Metric units updates the button label without refreshing the ingredient list, leaving it showing the old unit until the page is manually reloaded. On top of that, adding an ingredient with the same name as one already active in that recipe is accepted without complaint instead of being rejected, though a name freed up by deleting the old ingredient is fair game again, and the rule is scoped to a single recipe rather than shared across every recipe. Ingredients can now be renamed too, but that same rule is skipped there -- renaming one ingredient to a name already active on another ingredient in the same recipe is accepted instead of rejected, silently producing two entries with the same name. Renaming an ingredient is also supposed to be a pure name change, but it wipes the amount and calories back to zero in the process, so a correction as small as fixing a typo in an ingredient's name can quietly erase the numbers that make the recipe scale correctly. Recipes can now be archived and restored too, but restoring one is supposed to be a pure undo of archiving it, and instead it silently wipes the recipe's entire ingredient list, so a recipe someone spent time building out can lose every ingredient the moment it's archived and brought back, even seconds apart. Recipes can now be merged together too, for anyone who ends up with an accidental duplicate, but the merge doesn't respect the same active-ingredient-name uniqueness rule that adding and renaming an ingredient already enforce elsewhere -- an ingredient present on both recipes ends up as two separate entries on the merged recipe instead of being combined into one. A recipe that was merged into another one can also still be restored on its own afterward, even though its ingredients now live, at least in part, on the recipe it was merged into -- restoring it independently silently double-represents the same ingredients across two active recipes at once, instead of being blocked the way it should be."
+authors = [{ name = "Jordan Ellis" }]
+keywords = ["react", "express", "recipes", "full-stack", "floating-point", "layout", "race-condition", "boundary-condition"]
+
+[metadata]
+category = "bug-fix"
+task_family = "full-stack-defect-bundle"
+source_repo = "chefscale"
+base_commit = "4335a22840a5efc3ef91f22ed2a52b1f03c00207"
+fail_to_pass_count = 14
+pass_to_pass_count = 7
+skipped_meta_files = []
+
+[verifier]
+timeout_sec = 600.0
+user = "root"
+
+[verifier.env]
+
+[agent]
+timeout_sec = 1800.0
+user = "root"
+
+[solution]
+
+[solution.env]
+
+[environment]
+build_timeout_sec = 1200.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+gpus = 0
+gpu_types = []
+allow_internet = true
+
+[environment.env]

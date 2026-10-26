@@ -1,0 +1,190 @@
+diff --git a/backend/server.js b/backend/server.js
+index 54ff23b..33dc2cc 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -27,7 +27,7 @@ app.post('/api/recipes', (req, res) => {
+ });
+ 
+ app.delete('/api/recipes/:id', (req, res) => {
+-  const id = req.params.id;
++  const id = Number(req.params.id);
+   const ok = store.deleteRecipe(id);
+   if (!ok) {
+     return res.status(404).json({ error: `no recipe with id ${id}` });
+@@ -41,6 +41,15 @@ app.post('/api/recipes/:id/restore', (req, res) => {
+   if (!recipe) {
+     return res.status(404).json({ error: `no recipe with id ${id}` });
+   }
++  // A recipe that was merged into another one can't be restored on its
++  // own -- its ingredients now live, at least in part, on the recipe it
++  // was merged into, so bringing it back independently would represent
++  // the same ingredients on two active recipes at once.
++  if (!store.canRestoreRecipe(recipe)) {
++    return res
++      .status(409)
++      .json({ error: 'this recipe was merged into another one and cannot be restored on its own' });
++  }
+   res.status(200).json(store.enrichRecipe(store.restoreRecipe(recipe)));
+ });
+ 
+@@ -64,6 +73,12 @@ app.post('/api/recipes/:id/ingredients', (req, res) => {
+   if (!name || !Number.isFinite(amount) || amount < 0) {
+     return res.status(400).json({ error: 'name and a non-negative amount are required' });
+   }
++  // An ingredient name only needs to be unique among this recipe's
++  // currently-active ingredients -- a deleted ingredient's old name is
++  // fair game again, since it's no longer shown or scaled on the card.
++  if (store.isIngredientNameTaken(recipe, name, null)) {
++    return res.status(409).json({ error: 'this recipe already has an ingredient with that name' });
++  }
+   store.addIngredient(recipe, { name, amount, calories: Number(req.body.calories) || 0 });
+   res.status(201).json(store.enrichRecipe(recipe));
+ });
+@@ -97,6 +112,13 @@ app.put('/api/recipes/:recipeId/ingredients/:ingId', (req, res) => {
+   if (!name) {
+     return res.status(400).json({ error: 'name is required' });
+   }
++  // Same uniqueness rule as adding an ingredient -- but editing one must be
++  // compared against this recipe's *other* active ingredients, not the
++  // ingredient's own current record, or saving it under the name it
++  // already has would wrongly be rejected as colliding with itself.
++  if (store.isIngredientNameTaken(recipe, name, ingredientId)) {
++    return res.status(409).json({ error: 'this recipe already has an ingredient with that name' });
++  }
+   store.renameIngredient(ingredient, name);
+   res.status(200).json(store.enrichRecipe(recipe));
+ });
+diff --git a/backend/store.js b/backend/store.js
+index b07ba68..92534da 100644
+--- a/backend/store.js
++++ b/backend/store.js
+@@ -20,7 +20,7 @@ function findIngredient(recipe, ingredientId) {
+  * removed ingredient's calories keep counting toward the total forever.
+  */
+ function totalCalories(recipe) {
+-  return recipe.ingredients.reduce((sum, ing) => sum + ing.calories, 0);
++  return recipe.ingredients.filter((i) => !i.deleted).reduce((sum, ing) => sum + ing.calories, 0);
+ }
+ 
+ function enrichRecipe(recipe) {
+@@ -72,7 +72,6 @@ function deleteRecipe(id) {
+  */
+ function restoreRecipe(recipe) {
+   recipe.archived = false;
+-  recipe.ingredients = [];
+   return recipe;
+ }
+ 
+@@ -111,8 +110,6 @@ function removeIngredient(recipe, ingredientId) {
+  */
+ function renameIngredient(ingredient, name) {
+   ingredient.name = name;
+-  ingredient.amount = 0;
+-  ingredient.calories = 0;
+   return ingredient;
+ }
+ 
+@@ -135,7 +132,13 @@ function mergeRecipes(target, source) {
+   source.ingredients
+     .filter((i) => !i.deleted)
+     .forEach((ing) => {
+-      target.ingredients.push({ ...ing, id: nextIngredientId++ });
++      const existing = target.ingredients.find((t) => !t.deleted && t.name.toLowerCase() === ing.name.toLowerCase());
++      if (existing) {
++        existing.amount += ing.amount;
++        existing.calories += ing.calories;
++      } else {
++        target.ingredients.push({ ...ing, id: nextIngredientId++ });
++      }
+     });
+   source.archived = true;
+   source.mergedInto = target.id;
+diff --git a/frontend/src/App.css b/frontend/src/App.css
+index d52738f..5e94c3e 100644
+--- a/frontend/src/App.css
++++ b/frontend/src/App.css
+@@ -53,8 +53,8 @@
+ }
+ 
+ .ingredient-list {
+-  max-height: 110px;
+-  overflow: hidden;
++  /* No max-height or overflow constraint here -- the list grows to fit
++     however many ingredients a recipe has, with nothing hidden. */
+ }
+ 
+ button {
+diff --git a/frontend/src/App.js b/frontend/src/App.js
+index a24b747..6d24686 100644
+--- a/frontend/src/App.js
++++ b/frontend/src/App.js
+@@ -1,4 +1,4 @@
+-import React, { useCallback, useEffect, useState } from 'react';
++import React, { useCallback, useEffect, useRef, useState } from 'react';
+ import * as api from './api';
+ import './App.css';
+ 
+@@ -53,6 +53,26 @@ function RecipeCard({
+   const [mergeSourceId, setMergeSourceId] = useState('');
+   const otherRecipes = allRecipes.filter((r) => r.id !== recipe.id);
+ 
++  // A plain boolean state update alone isn't enough to stop a second click
++  // that lands before React has re-rendered the disabled button, since both
++  // click handlers can start running before either state update flushes.
++  // The ref is checked synchronously, before any await, so it blocks a
++  // second duplicate regardless of render timing.
++  const isDuplicatingRef = useRef(false);
++  const [isDuplicating, setIsDuplicating] = useState(false);
++
++  async function handleDuplicateClick() {
++    if (isDuplicatingRef.current) return;
++    isDuplicatingRef.current = true;
++    setIsDuplicating(true);
++    try {
++      await onDuplicate(recipe.id);
++    } finally {
++      isDuplicatingRef.current = false;
++      setIsDuplicating(false);
++    }
++  }
++
+   function handleAddIngredient(e) {
+     e.preventDefault();
+     const form = e.target;
+@@ -69,7 +89,7 @@ function RecipeCard({
+   // nothing) and must be distinguished from "no target chosen yet" --
+   // checking truthiness instead of the actual numeric value would treat 0
+   // the same as "unset" and silently fall back to the base servings.
+-  const scaleFactor = targetServings ? targetServings / recipe.baseServings : 1;
++  const scaleFactor = targetServings / recipe.baseServings;
+   const unit = recipe.system === 'US' ? 'oz' : 'grams';
+ 
+   return (
+@@ -80,7 +100,7 @@ function RecipeCard({
+           <button type="button" onClick={() => onToggleSystem(recipe.id)} data-testid={`toggle-sys-${recipe.id}`}>
+             System: {recipe.system}
+           </button>
+-          <button type="button" onClick={() => onDuplicate(recipe.id)} data-testid={`dup-${recipe.id}`}>
++          <button type="button" onClick={handleDuplicateClick} disabled={isDuplicating} data-testid={`dup-${recipe.id}`}>
+             Duplicate
+           </button>
+           <button
+@@ -151,7 +171,7 @@ function RecipeCard({
+           .filter((i) => !i.deleted)
+           .map((ing) => {
+             const rawAmount = ing.amount * scaleFactor;
+-            const scaledAmount = wholeNumbers ? Math.floor(rawAmount) : rawAmount.toFixed(2);
++            const scaledAmount = wholeNumbers ? Math.round(rawAmount) : rawAmount.toFixed(2);
+             return (
+               <IngredientRow
+                 key={ing.id}
+@@ -251,6 +271,9 @@ export default function App() {
+     setError('');
+     try {
+       await api.toggleSystem(id);
++      // The unit shown for every ingredient depends on the recipe's
++      // system, so the whole list must be refreshed after toggling it.
++      await fetchRecipes();
+     } catch (err) {
+       setError(err.message);
+     }
